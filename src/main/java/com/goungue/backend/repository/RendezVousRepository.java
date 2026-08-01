@@ -8,4 +8,5 @@ import java.util.List;
 public interface RendezVousRepository extends JpaRepository<RendezVous, Long> {
     List<RendezVous> findByMentorId(Long mentorId);
     List<RendezVous> findByJeuneId(Long jeuneId);
+    List<RendezVous> findByJeuneIdIn(List<Long> jeuneIds);
 }

@@ -1,10 +1,10 @@
 package com.goungue.backend.controller;
 
-import com.goungue.backend.config.JwtService;
+import jakarta.servlet.http.HttpServletRequest;
 import com.goungue.backend.model.PasseportEntree;
 import com.goungue.backend.model.Utilisateur;
 import com.goungue.backend.repository.PasseportEntreeRepository;
-import com.goungue.backend.repository.UtilisateurRepository;
+import com.goungue.backend.service.AuthorizationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -19,34 +19,20 @@ import java.util.Map;
 public class PasseportController {
 
     private final PasseportEntreeRepository passeportEntreeRepository;
-    private final UtilisateurRepository utilisateurRepository;
-    private final JwtService jwtService;
-
-    private Utilisateur getUtilisateurConnecte(String authHeader) {
-        String token = authHeader.replace("Bearer ", "");
-        String email = jwtService.extraireEmail(token);
-        return utilisateurRepository.findByEmail(email).orElse(null);
-    }
+    private final AuthorizationService authorizationService;
 
     // GET /api/passeport/mon-passeport -> toutes les entrées du jeune connecté
     @GetMapping("/mon-passeport")
-    public ResponseEntity<?> monPasseport(@RequestHeader("Authorization") String authHeader) {
-        Utilisateur jeune = getUtilisateurConnecte(authHeader);
-        if (jeune == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
-
+    public ResponseEntity<?> monPasseport(HttpServletRequest request) {
+        Utilisateur jeune = authorizationService.requireUtilisateur(request);
         List<PasseportEntree> entrees = passeportEntreeRepository.findByJeuneIdOrderByCreatedAtAsc(jeune.getId());
         return ResponseEntity.ok(entrees);
     }
 
     // POST /api/passeport -> ajouter une entrée (body: {type, titre, description})
     @PostMapping
-    public ResponseEntity<?> ajouter(@RequestHeader("Authorization") String authHeader, @RequestBody Map<String, String> body) {
-        Utilisateur jeune = getUtilisateurConnecte(authHeader);
-        if (jeune == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> ajouter(HttpServletRequest request, @RequestBody Map<String, String> body) {
+        Utilisateur jeune = authorizationService.requireUtilisateur(request);
 
         String type = body.get("type");
         String titre = body.get("titre");
@@ -71,11 +57,8 @@ public class PasseportController {
 
     // DELETE /api/passeport/{id} -> supprimer une entrée (uniquement la sienne)
     @DeleteMapping("/{id}")
-    public ResponseEntity<?> supprimer(@RequestHeader("Authorization") String authHeader, @PathVariable Long id) {
-        Utilisateur jeune = getUtilisateurConnecte(authHeader);
-        if (jeune == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> supprimer(HttpServletRequest request, @PathVariable Long id) {
+        Utilisateur jeune = authorizationService.requireUtilisateur(request);
 
         PasseportEntree entree = passeportEntreeRepository.findById(id).orElse(null);
         if (entree == null) {

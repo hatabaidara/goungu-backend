@@ -1,10 +1,12 @@
 package com.goungue.backend.controller;
 
-import com.goungue.backend.config.JwtService;
+import jakarta.servlet.http.HttpServletRequest;
+import com.goungue.backend.exception.ForbiddenException;
 import com.goungue.backend.model.RendezVous;
 import com.goungue.backend.model.Utilisateur;
 import com.goungue.backend.repository.RendezVousRepository;
 import com.goungue.backend.repository.UtilisateurRepository;
+import com.goungue.backend.service.AuthorizationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -23,13 +25,7 @@ public class RendezVousController {
 
     private final RendezVousRepository rendezVousRepository;
     private final UtilisateurRepository utilisateurRepository;
-    private final JwtService jwtService;
-
-    private Utilisateur getUtilisateurConnecte(String authHeader) {
-        String token = authHeader.replace("Bearer ", "");
-        String email = jwtService.extraireEmail(token);
-        return utilisateurRepository.findByEmail(email).orElse(null);
-    }
+    private final AuthorizationService authorizationService;
 
     private Map<String, Object> versReponse(RendezVous r) {
         Map<String, Object> map = new HashMap<>();
@@ -54,13 +50,10 @@ public class RendezVousController {
     }
 
     @GetMapping("/mentor")
-    public ResponseEntity<?> mesRendezVousMentor(@RequestHeader("Authorization") String authHeader) {
-        Utilisateur mentor = getUtilisateurConnecte(authHeader);
-        if (mentor == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> mesRendezVousMentor(HttpServletRequest request) {
+        Utilisateur mentor = authorizationService.requireUtilisateur(request);
         if (!"mentor".equals(mentor.getRole()) && !"admin".equals(mentor.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux mentors");
+            throw new ForbiddenException("Accès réservé aux mentors");
         }
 
         List<Map<String, Object>> liste = rendezVousRepository.findByMentorId(mentor.getId()).stream()
@@ -72,11 +65,8 @@ public class RendezVousController {
     }
 
     @GetMapping("/jeune")
-    public ResponseEntity<?> mesRendezVousJeune(@RequestHeader("Authorization") String authHeader) {
-        Utilisateur jeune = getUtilisateurConnecte(authHeader);
-        if (jeune == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> mesRendezVousJeune(HttpServletRequest request) {
+        Utilisateur jeune = authorizationService.requireUtilisateur(request);
 
         List<Map<String, Object>> liste = rendezVousRepository.findByJeuneId(jeune.getId()).stream()
                 .sorted((a, b) -> a.getDateHeure().compareTo(b.getDateHeure()))
@@ -88,22 +78,17 @@ public class RendezVousController {
 
     // GET /api/rendez-vous/parent -> le parent connecté voit les rendez-vous de son/ses enfant(s)
     @GetMapping("/parent")
-    public ResponseEntity<?> mesRendezVousParent(@RequestHeader("Authorization") String authHeader) {
-        Utilisateur parent = getUtilisateurConnecte(authHeader);
-        if (parent == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> mesRendezVousParent(HttpServletRequest request) {
+        Utilisateur parent = authorizationService.requireUtilisateur(request);
         if (!"parent".equals(parent.getRole()) && !"admin".equals(parent.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux parents");
+            throw new ForbiddenException("Accès réservé aux parents");
         }
 
-        List<Long> idsEnfants = utilisateurRepository.findAll().stream()
-                .filter(u -> parent.getId().equals(u.getParentId()))
+        List<Long> idsEnfants = utilisateurRepository.findByParentId(parent.getId()).stream()
                 .map(Utilisateur::getId)
                 .collect(Collectors.toList());
 
-        List<Map<String, Object>> liste = rendezVousRepository.findAll().stream()
-                .filter(r -> idsEnfants.contains(r.getJeuneId()))
+        List<Map<String, Object>> liste = rendezVousRepository.findByJeuneIdIn(idsEnfants).stream()
                 .sorted((a, b) -> a.getDateHeure().compareTo(b.getDateHeure()))
                 .map(this::versReponse)
                 .collect(Collectors.toList());
@@ -112,13 +97,10 @@ public class RendezVousController {
     }
 
     @PostMapping
-    public ResponseEntity<?> creer(@RequestHeader("Authorization") String authHeader, @RequestBody Map<String, String> body) {
-        Utilisateur mentor = getUtilisateurConnecte(authHeader);
-        if (mentor == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> creer(HttpServletRequest request, @RequestBody Map<String, String> body) {
+        Utilisateur mentor = authorizationService.requireUtilisateur(request);
         if (!"mentor".equals(mentor.getRole()) && !"admin".equals(mentor.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux mentors");
+            throw new ForbiddenException("Accès réservé aux mentors");
         }
 
         Long jeuneId;
@@ -163,11 +145,8 @@ public class RendezVousController {
     }
 
     @PutMapping("/{id}/statut")
-    public ResponseEntity<?> changerStatut(@RequestHeader("Authorization") String authHeader, @PathVariable Long id, @RequestBody Map<String, String> body) {
-        Utilisateur mentor = getUtilisateurConnecte(authHeader);
-        if (mentor == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> changerStatut(HttpServletRequest request, @PathVariable Long id, @RequestBody Map<String, String> body) {
+        Utilisateur mentor = authorizationService.requireUtilisateur(request);
 
         RendezVous rdv = rendezVousRepository.findById(id).orElse(null);
         if (rdv == null) {
@@ -190,11 +169,8 @@ public class RendezVousController {
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<?> supprimer(@RequestHeader("Authorization") String authHeader, @PathVariable Long id) {
-        Utilisateur mentor = getUtilisateurConnecte(authHeader);
-        if (mentor == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> supprimer(HttpServletRequest request, @PathVariable Long id) {
+        Utilisateur mentor = authorizationService.requireUtilisateur(request);
 
         RendezVous rdv = rendezVousRepository.findById(id).orElse(null);
         if (rdv == null) {

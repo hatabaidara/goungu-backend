@@ -1,13 +1,11 @@
 package com.goungue.backend.controller;
 
-import com.goungue.backend.config.JwtService;
+import org.springframework.data.domain.PageRequest;
+import jakarta.servlet.http.HttpServletRequest;
 import com.goungue.backend.dto.CandidatureRequestDTO;
-import com.goungue.backend.model.Admin;
 import com.goungue.backend.model.Candidature;
-import com.goungue.backend.model.Utilisateur;
-import com.goungue.backend.repository.AdminRepository;
 import com.goungue.backend.repository.CandidatureRepository;
-import com.goungue.backend.repository.UtilisateurRepository;
+import com.goungue.backend.service.AuthorizationService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -22,32 +20,7 @@ import java.util.List;
 public class CandidatureController {
 
     private final CandidatureRepository candidatureRepository;
-    private final UtilisateurRepository utilisateurRepository;
-    private final AdminRepository adminRepository;
-    private final JwtService jwtService;
-
-    // Accepte un token venant SOIT de la table Admin, SOIT d'un Utilisateur avec role = admin
-    private ResponseEntity<?> verifierEstAdmin(String authHeader) {
-        if (authHeader == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
-        String token = authHeader.replace("Bearer ", "");
-        String email = jwtService.extraireEmail(token);
-
-        Admin admin = adminRepository.findByEmail(email).orElse(null);
-        if (admin != null) {
-            return null; // C'est un admin de la table Admin, accès autorisé
-        }
-
-        Utilisateur appelant = utilisateurRepository.findByEmail(email).orElse(null);
-        if (appelant == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
-        if (!"admin".equals(appelant.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux administrateurs");
-        }
-        return null;
-    }
+    private final AuthorizationService authorizationService;
 
     // POST /api/candidatures -> créer une candidature (public, depuis le formulaire)
     @PostMapping
@@ -65,17 +38,15 @@ public class CandidatureController {
 
     // GET /api/candidatures -> liste toutes les candidatures (admin uniquement)
     @GetMapping
-    public ResponseEntity<?> liste(@RequestHeader(value = "Authorization", required = false) String authHeader) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
-        return ResponseEntity.ok(candidatureRepository.findAll());
+    public ResponseEntity<?> liste(HttpServletRequest request) {
+        authorizationService.requireAdmin(request);
+        return ResponseEntity.ok(candidatureRepository.findAll(PageRequest.of(0, 500)).getContent());
     }
 
     // GET /api/candidatures/{id} -> détail d'une candidature (admin uniquement)
     @GetMapping("/{id}")
-    public ResponseEntity<?> detail(@RequestHeader(value = "Authorization", required = false) String authHeader, @PathVariable Long id) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> detail(HttpServletRequest request, @PathVariable Long id) {
+        authorizationService.requireAdmin(request);
         return candidatureRepository.findById(id)
                 .map(ResponseEntity::ok)
                 .orElse(ResponseEntity.notFound().build());
@@ -83,9 +54,8 @@ public class CandidatureController {
 
     // PUT /api/candidatures/{id}/statut -> changer le statut (admin uniquement)
     @PutMapping("/{id}/statut")
-    public ResponseEntity<?> changerStatut(@RequestHeader(value = "Authorization", required = false) String authHeader, @PathVariable Long id, @RequestParam String statut) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> changerStatut(HttpServletRequest request, @PathVariable Long id, @RequestParam String statut) {
+        authorizationService.requireAdmin(request);
 
         List<String> statutsValides = List.of("EN_ATTENTE", "ACCEPTEE", "REFUSEE");
         if (!statutsValides.contains(statut)) {

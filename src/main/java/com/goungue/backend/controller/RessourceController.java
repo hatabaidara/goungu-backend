@@ -1,11 +1,12 @@
 package com.goungue.backend.controller;
 
-import com.goungue.backend.config.JwtService;
+import org.springframework.data.domain.PageRequest;
+import jakarta.servlet.http.HttpServletRequest;
 import com.goungue.backend.dto.RessourceRequestDTO;
 import com.goungue.backend.model.Ressource;
-import com.goungue.backend.model.Utilisateur;
 import com.goungue.backend.repository.RessourceRepository;
-import com.goungue.backend.repository.UtilisateurRepository;
+import com.goungue.backend.service.AuthorizationService;
+import com.goungue.backend.service.FileSignatureValidator;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -27,30 +28,14 @@ import java.util.UUID;
 public class RessourceController {
 
     private final RessourceRepository ressourceRepository;
-    private final UtilisateurRepository utilisateurRepository;
-    private final JwtService jwtService;
+    private final AuthorizationService authorizationService;
+    private final FileSignatureValidator fileSignatureValidator;
 
     private static final String UPLOAD_DIR = "uploads";
     private static final Set<String> EXTENSIONS_AUTORISEES = Set.of(
             ".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx",
             ".jpg", ".jpeg", ".png", ".webp", ".mp4"
     );
-
-    private ResponseEntity<?> verifierEstAdmin(String authHeader) {
-        if (authHeader == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
-        String token = authHeader.replace("Bearer ", "");
-        String email = jwtService.extraireEmail(token);
-        Utilisateur appelant = utilisateurRepository.findByEmail(email).orElse(null);
-        if (appelant == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
-        if (!"admin".equals(appelant.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux administrateurs");
-        }
-        return null;
-    }
 
     // GET /api/ressources -> liste publique (actives uniquement)
     @GetMapping
@@ -60,17 +45,15 @@ public class RessourceController {
 
     // GET /api/ressources/admin -> liste complète (admin uniquement)
     @GetMapping("/admin")
-    public ResponseEntity<?> listeComplete(@RequestHeader(value = "Authorization", required = false) String authHeader) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
-        return ResponseEntity.ok(ressourceRepository.findAll());
+    public ResponseEntity<?> listeComplete(HttpServletRequest request) {
+        authorizationService.requireAdmin(request);
+        return ResponseEntity.ok(ressourceRepository.findAll(PageRequest.of(0, 500)).getContent());
     }
 
     // POST /api/ressources/lien -> créer une ressource de type LIEN (admin uniquement)
     @PostMapping("/lien")
-    public ResponseEntity<?> creerLien(@RequestHeader(value = "Authorization", required = false) String authHeader, @Valid @RequestBody RessourceRequestDTO dto) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> creerLien(HttpServletRequest request, @Valid @RequestBody RessourceRequestDTO dto) {
+        authorizationService.requireAdmin(request);
 
         Ressource ressource = new Ressource();
         ressource.setTitre(dto.getTitre());
@@ -88,7 +71,7 @@ public class RessourceController {
     // POST /api/ressources/fichier -> créer une ressource de type FICHIER (admin uniquement)
     @PostMapping("/fichier")
     public ResponseEntity<?> creerFichier(
-            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            HttpServletRequest request,
             @RequestParam("titre") String titre,
             @RequestParam(value = "description", required = false) String description,
             @RequestParam(value = "actif", defaultValue = "true") boolean actif,
@@ -96,8 +79,7 @@ public class RessourceController {
             @RequestParam(value = "categorie", required = false) String categorie,
             @RequestParam("fichier") MultipartFile fichier
     ) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+        authorizationService.requireAdmin(request);
 
         String nomOriginal = fichier.getOriginalFilename();
         String extension = (nomOriginal != null && nomOriginal.contains("."))
@@ -108,6 +90,11 @@ public class RessourceController {
         }
 
         try {
+            byte[] contenu = fichier.getBytes();
+            if (!fileSignatureValidator.estValide(extension, contenu)) {
+                return ResponseEntity.badRequest().body("Le contenu du fichier ne correspond pas à son extension");
+            }
+
             Path dossier = Paths.get(UPLOAD_DIR);
             if (!Files.exists(dossier)) {
                 Files.createDirectories(dossier);
@@ -116,7 +103,7 @@ public class RessourceController {
             String nomFichier = "ressource_" + UUID.randomUUID() + extension;
 
             Path chemin = dossier.resolve(nomFichier);
-            Files.copy(fichier.getInputStream(), chemin);
+            Files.write(chemin, contenu);
 
             Ressource ressource = new Ressource();
             ressource.setTitre(titre);
@@ -138,9 +125,8 @@ public class RessourceController {
 
     // PUT /api/ressources/{id} -> modifier titre/description/statut/ordre (admin uniquement)
     @PutMapping("/{id}")
-    public ResponseEntity<?> modifier(@RequestHeader(value = "Authorization", required = false) String authHeader, @PathVariable Long id, @Valid @RequestBody RessourceRequestDTO dto) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> modifier(HttpServletRequest request, @PathVariable Long id, @Valid @RequestBody RessourceRequestDTO dto) {
+        authorizationService.requireAdmin(request);
 
         return ressourceRepository.findById(id)
                 .map(r -> {
@@ -156,9 +142,8 @@ public class RessourceController {
 
     // DELETE /api/ressources/{id} -> supprimer (admin uniquement)
     @DeleteMapping("/{id}")
-    public ResponseEntity<?> supprimer(@RequestHeader(value = "Authorization", required = false) String authHeader, @PathVariable Long id) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> supprimer(HttpServletRequest request, @PathVariable Long id) {
+        authorizationService.requireAdmin(request);
 
         if (!ressourceRepository.existsById(id)) {
             return ResponseEntity.notFound().build();

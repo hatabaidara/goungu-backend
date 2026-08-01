@@ -1,10 +1,12 @@
 package com.goungue.backend.controller;
 
-import com.goungue.backend.config.JwtService;
+import jakarta.servlet.http.HttpServletRequest;
+import com.goungue.backend.exception.ForbiddenException;
 import com.goungue.backend.model.Cohorte;
 import com.goungue.backend.model.Utilisateur;
 import com.goungue.backend.repository.CohorteRepository;
 import com.goungue.backend.repository.UtilisateurRepository;
+import com.goungue.backend.service.AuthorizationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -24,13 +26,7 @@ public class CohorteController {
 
     private final CohorteRepository cohorteRepository;
     private final UtilisateurRepository utilisateurRepository;
-    private final JwtService jwtService;
-
-    private Utilisateur getUtilisateurConnecte(String authHeader) {
-        String token = authHeader.replace("Bearer ", "");
-        String email = jwtService.extraireEmail(token);
-        return utilisateurRepository.findByEmail(email).orElse(null);
-    }
+    private final AuthorizationService authorizationService;
 
     private Map<String, Object> versReponse(Cohorte c) {
         Map<String, Object> map = new HashMap<>();
@@ -57,13 +53,10 @@ public class CohorteController {
 
     // GET /api/cohortes/mes-cohortes -> le formateur connecté voit ses cohortes
     @GetMapping("/mes-cohortes")
-    public ResponseEntity<?> mesCohortes(@RequestHeader("Authorization") String authHeader) {
-        Utilisateur formateur = getUtilisateurConnecte(authHeader);
-        if (formateur == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> mesCohortes(HttpServletRequest request) {
+        Utilisateur formateur = authorizationService.requireUtilisateur(request);
         if (!"formateur".equals(formateur.getRole()) && !"admin".equals(formateur.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux formateurs");
+            throw new ForbiddenException("Accès réservé aux formateurs");
         }
         List<Map<String, Object>> liste = cohorteRepository.findByFormateurId(formateur.getId()).stream()
                 .map(this::versReponse)
@@ -73,16 +66,12 @@ public class CohorteController {
 
     // GET /api/cohortes/jeunes-disponibles -> liste tous les jeunes (pour choisir qui ajouter)
     @GetMapping("/jeunes-disponibles")
-    public ResponseEntity<?> jeunesDisponibles(@RequestHeader("Authorization") String authHeader) {
-        Utilisateur formateur = getUtilisateurConnecte(authHeader);
-        if (formateur == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> jeunesDisponibles(HttpServletRequest request) {
+        Utilisateur formateur = authorizationService.requireUtilisateur(request);
         if (!"formateur".equals(formateur.getRole()) && !"admin".equals(formateur.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux formateurs");
+            throw new ForbiddenException("Accès réservé aux formateurs");
         }
-        List<Map<String, Object>> jeunes = utilisateurRepository.findAll().stream()
-                .filter(u -> "jeune".equals(u.getRole()))
+        List<Map<String, Object>> jeunes = utilisateurRepository.findByRole("jeune").stream()
                 .map(u -> {
                     Map<String, Object> m = new HashMap<>();
                     m.put("id", u.getId());
@@ -96,13 +85,10 @@ public class CohorteController {
     }
 
     @PostMapping
-    public ResponseEntity<?> creer(@RequestHeader("Authorization") String authHeader, @RequestBody Map<String, String> body) {
-        Utilisateur formateur = getUtilisateurConnecte(authHeader);
-        if (formateur == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> creer(HttpServletRequest request, @RequestBody Map<String, String> body) {
+        Utilisateur formateur = authorizationService.requireUtilisateur(request);
         if (!"formateur".equals(formateur.getRole()) && !"admin".equals(formateur.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux formateurs");
+            throw new ForbiddenException("Accès réservé aux formateurs");
         }
         String nom = body.get("nom");
         if (nom == null || nom.isBlank()) {
@@ -119,11 +105,8 @@ public class CohorteController {
 
     // PUT /api/cohortes/{id}/membres -> ajouter/retirer un jeune (body: {"jeuneId": 1, "action": "ajouter"|"retirer"})
     @PutMapping("/{id}/membres")
-    public ResponseEntity<?> gererMembre(@RequestHeader("Authorization") String authHeader, @PathVariable Long id, @RequestBody Map<String, String> body) {
-        Utilisateur formateur = getUtilisateurConnecte(authHeader);
-        if (formateur == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> gererMembre(HttpServletRequest request, @PathVariable Long id, @RequestBody Map<String, String> body) {
+        Utilisateur formateur = authorizationService.requireUtilisateur(request);
         Cohorte cohorte = cohorteRepository.findById(id).orElse(null);
         if (cohorte == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body("Cohorte non trouvée");
@@ -152,11 +135,8 @@ public class CohorteController {
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<?> supprimer(@RequestHeader("Authorization") String authHeader, @PathVariable Long id) {
-        Utilisateur formateur = getUtilisateurConnecte(authHeader);
-        if (formateur == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> supprimer(HttpServletRequest request, @PathVariable Long id) {
+        Utilisateur formateur = authorizationService.requireUtilisateur(request);
         Cohorte cohorte = cohorteRepository.findById(id).orElse(null);
         if (cohorte == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body("Cohorte non trouvée");

@@ -1,10 +1,11 @@
 package com.goungue.backend.controller;
 
-import com.goungue.backend.config.JwtService;
+import jakarta.servlet.http.HttpServletRequest;
 import com.goungue.backend.model.Message;
 import com.goungue.backend.model.Utilisateur;
 import com.goungue.backend.repository.MessageRepository;
 import com.goungue.backend.repository.UtilisateurRepository;
+import com.goungue.backend.service.AuthorizationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -20,13 +21,7 @@ public class MessageController {
 
     private final MessageRepository messageRepository;
     private final UtilisateurRepository utilisateurRepository;
-    private final JwtService jwtService;
-
-    private Utilisateur getUtilisateurConnecte(String authHeader) {
-        String token = authHeader.replace("Bearer ", "");
-        String email = jwtService.extraireEmail(token);
-        return utilisateurRepository.findByEmail(email).orElse(null);
-    }
+    private final AuthorizationService authorizationService;
 
     // Vérifie que les deux utilisateurs sont bien liés par une relation mentor-jeune valide
     private boolean relationValide(Utilisateur moi, Utilisateur autre) {
@@ -43,11 +38,8 @@ public class MessageController {
 
     // GET /api/messages/conversation/{autreUserId} -> historique du fil avec cette personne
     @GetMapping("/conversation/{autreUserId}")
-    public ResponseEntity<?> conversation(@RequestHeader("Authorization") String authHeader, @PathVariable Long autreUserId) {
-        Utilisateur moi = getUtilisateurConnecte(authHeader);
-        if (moi == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> conversation(HttpServletRequest request, @PathVariable Long autreUserId) {
+        Utilisateur moi = authorizationService.requireUtilisateur(request);
 
         Utilisateur autre = utilisateurRepository.findById(autreUserId).orElse(null);
         if (!relationValide(moi, autre)) {
@@ -60,11 +52,8 @@ public class MessageController {
 
     // POST /api/messages -> envoyer un message (body: {destinataireId, contenu})
     @PostMapping
-    public ResponseEntity<?> envoyer(@RequestHeader("Authorization") String authHeader, @RequestBody Map<String, Object> body) {
-        Utilisateur moi = getUtilisateurConnecte(authHeader);
-        if (moi == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> envoyer(HttpServletRequest request, @RequestBody Map<String, Object> body) {
+        Utilisateur moi = authorizationService.requireUtilisateur(request);
 
         Long destinataireId = Long.valueOf(String.valueOf(body.get("destinataireId")));
         String contenu = String.valueOf(body.get("contenu"));

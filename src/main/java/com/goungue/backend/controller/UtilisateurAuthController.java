@@ -1,19 +1,23 @@
 package com.goungue.backend.controller;
 
+import jakarta.servlet.http.HttpServletRequest;
 import com.goungue.backend.config.JwtService;
 import com.goungue.backend.dto.InscriptionRequestDTO;
 import com.goungue.backend.dto.ProfilUpdateRequestDTO;
 import com.goungue.backend.dto.UtilisateurLoginRequestDTO;
-import com.goungue.backend.model.Admin;
-import com.goungue.backend.model.Utilisateur;
-import com.goungue.backend.repository.AdminRepository;
-import com.goungue.backend.repository.UtilisateurRepository;
-import com.goungue.backend.repository.RendezVousRepository;
+import com.goungue.backend.exception.ForbiddenException;
 import com.goungue.backend.model.RendezVous;
+import com.goungue.backend.model.Utilisateur;
+import com.goungue.backend.repository.RendezVousRepository;
+import com.goungue.backend.repository.UtilisateurRepository;
+import com.goungue.backend.service.AuthorizationService;
+import com.goungue.backend.service.SessionCookieService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -23,6 +27,7 @@ import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -33,17 +38,17 @@ public class UtilisateurAuthController {
 
     private static final Logger logger = LoggerFactory.getLogger(UtilisateurAuthController.class);
 
+    // Plafond de sécurité sur les listes admin non paginées côté frontend : borne la
+    // requête (findAll(Pageable) plutôt que findAll()) sans changer le contrat JSON
+    // existant (toujours un tableau brut), en attendant une vraie pagination UI.
+    private static final int TAILLE_MAX_LISTE_ADMIN = 500;
+
     private final UtilisateurRepository utilisateurRepository;
-    private final AdminRepository adminRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final RendezVousRepository rendezVousRepository;
-
-    private Utilisateur getUtilisateurConnecte(String authHeader) {
-        String token = authHeader.replace("Bearer ", "");
-        String email = jwtService.extraireEmail(token);
-        return utilisateurRepository.findByEmail(email).orElse(null);
-    }
+    private final AuthorizationService authorizationService;
+    private final SessionCookieService sessionCookieService;
 
     private Map<String, Object> versReponse(Utilisateur u, String token) {
         Map<String, Object> response = new HashMap<>();
@@ -86,7 +91,9 @@ public class UtilisateurAuthController {
         utilisateurRepository.save(utilisateur);
 
         String token = jwtService.genererToken(utilisateur.getEmail());
-        return ResponseEntity.status(HttpStatus.CREATED).body(versReponse(utilisateur, token));
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .header(HttpHeaders.SET_COOKIE, sessionCookieService.construireCookie(token).toString())
+                .body(versReponse(utilisateur, token));
     }
 
     @PostMapping("/login")
@@ -98,24 +105,27 @@ public class UtilisateurAuthController {
         }
 
         String token = jwtService.genererToken(utilisateur.getEmail());
-        return ResponseEntity.ok(versReponse(utilisateur, token));
+        return ResponseEntity.ok()
+                .header(HttpHeaders.SET_COOKIE, sessionCookieService.construireCookie(token).toString())
+                .body(versReponse(utilisateur, token));
     }
 
     @GetMapping("/moi")
-    public ResponseEntity<?> profil(@RequestHeader("Authorization") String authHeader) {
-        Utilisateur utilisateur = getUtilisateurConnecte(authHeader);
-        if (utilisateur == null) {
+    public ResponseEntity<?> profil(HttpServletRequest request) {
+        Optional<Utilisateur> utilisateur = authorizationService.trouverUtilisateur(request);
+        if (utilisateur.isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body("Utilisateur non trouvé");
         }
-        return ResponseEntity.ok(versReponse(utilisateur, null));
+        return ResponseEntity.ok(versReponse(utilisateur.get(), null));
     }
 
     @PutMapping("/moi")
-    public ResponseEntity<?> modifierProfil(@RequestHeader("Authorization") String authHeader, @RequestBody ProfilUpdateRequestDTO dto) {
-        Utilisateur utilisateur = getUtilisateurConnecte(authHeader);
-        if (utilisateur == null) {
+    public ResponseEntity<?> modifierProfil(HttpServletRequest request, @RequestBody ProfilUpdateRequestDTO dto) {
+        Optional<Utilisateur> trouve = authorizationService.trouverUtilisateur(request);
+        if (trouve.isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body("Utilisateur non trouvé");
         }
+        Utilisateur utilisateur = trouve.get();
 
         if (dto.getPrenom() != null) utilisateur.setPrenom(dto.getPrenom());
         if (dto.getNom() != null) utilisateur.setNom(dto.getNom());
@@ -187,38 +197,11 @@ public class UtilisateurAuthController {
 
     // ===================== ROUTES ADMIN (gestion des utilisateurs) =====================
 
-    // Accepte un token venant SOIT de la table Admin, SOIT d'un Utilisateur avec role = admin.
-    // Sans le premier cas, aucun compte ne peut jamais devenir le premier admin Utilisateur :
-    // /api/setup/create-admin ne crée qu'une ligne Admin, et un Utilisateur ne peut pas
-    // s'auto-attribuer le rôle admin à l'inscription (voir ROLES_AUTO_ATTRIBUABLES).
-    private ResponseEntity<?> verifierEstAdmin(String authHeader) {
-        if (authHeader == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
-        String token = authHeader.replace("Bearer ", "");
-        String email = jwtService.extraireEmail(token);
-
-        Admin admin = adminRepository.findByEmail(email).orElse(null);
-        if (admin != null) {
-            return null;
-        }
-
-        Utilisateur appelant = utilisateurRepository.findByEmail(email).orElse(null);
-        if (appelant == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
-        if (!"admin".equals(appelant.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux administrateurs");
-        }
-        return null;
-    }
-
     @GetMapping
-    public ResponseEntity<?> listerUtilisateurs(@RequestHeader("Authorization") String authHeader) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> listerUtilisateurs(HttpServletRequest request) {
+        authorizationService.requireAdmin(request);
 
-        List<Map<String, Object>> liste = utilisateurRepository.findAll().stream()
+        List<Map<String, Object>> liste = utilisateurRepository.findAll(PageRequest.of(0, TAILLE_MAX_LISTE_ADMIN)).stream()
                 .map(u -> versReponse(u, null))
                 .collect(Collectors.toList());
 
@@ -226,9 +209,8 @@ public class UtilisateurAuthController {
     }
 
     @PutMapping("/{id}/role")
-    public ResponseEntity<?> changerRole(@RequestHeader("Authorization") String authHeader, @PathVariable Long id, @RequestBody Map<String, String> body) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> changerRole(HttpServletRequest request, @PathVariable Long id, @RequestBody Map<String, String> body) {
+        authorizationService.requireAdmin(request);
 
         String nouveauRole = body.get("role");
         List<String> rolesValides = List.of("jeune", "parent", "mentor", "formateur", "admin");
@@ -249,11 +231,8 @@ public class UtilisateurAuthController {
 
     // GET /api/utilisateurs/mon-parcours -> frise chronologique du jeune connecté
     @GetMapping("/mon-parcours")
-    public ResponseEntity<?> monParcours(@RequestHeader("Authorization") String authHeader) {
-        Utilisateur jeune = getUtilisateurConnecte(authHeader);
-        if (jeune == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> monParcours(HttpServletRequest request) {
+        Utilisateur jeune = authorizationService.requireUtilisateur(request);
 
         List<Map<String, Object>> evenements = new java.util.ArrayList<>();
 
@@ -285,9 +264,8 @@ public class UtilisateurAuthController {
     }
 
     @GetMapping("/stats-roles")
-    public ResponseEntity<?> statsParRole(@RequestHeader("Authorization") String authHeader) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> statsParRole(HttpServletRequest request) {
+        authorizationService.requireAdmin(request);
 
         Map<String, Long> stats = utilisateurRepository.findAll().stream()
                 .collect(Collectors.groupingBy(Utilisateur::getRole, Collectors.counting()));
@@ -296,14 +274,13 @@ public class UtilisateurAuthController {
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<?> supprimerUtilisateur(@RequestHeader("Authorization") String authHeader, @PathVariable Long id) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> supprimerUtilisateur(HttpServletRequest request, @PathVariable Long id) {
+        authorizationService.requireAdmin(request);
 
-        // null si l'appelant est un admin de la table Admin (pas de ligne Utilisateur correspondante) :
-        // dans ce cas il ne peut par construction pas correspondre à l'id ciblé.
-        Utilisateur appelant = getUtilisateurConnecte(authHeader);
-        if (appelant != null && appelant.getId().equals(id)) {
+        // Vide si l'appelant est un admin de la table Admin (pas de ligne Utilisateur
+        // correspondante) : dans ce cas il ne peut par construction pas correspondre à l'id ciblé.
+        Optional<Utilisateur> appelant = authorizationService.trouverUtilisateur(request);
+        if (appelant.isPresent() && appelant.get().getId().equals(id)) {
             return ResponseEntity.badRequest().body("Vous ne pouvez pas supprimer votre propre compte");
         }
 
@@ -319,9 +296,8 @@ public class UtilisateurAuthController {
 
     // PUT /api/utilisateurs/{id}/mentor -> assigne un mentor à un jeune (admin uniquement)
     @PutMapping("/{id}/mentor")
-    public ResponseEntity<?> assignerMentor(@RequestHeader("Authorization") String authHeader, @PathVariable Long id, @RequestBody Map<String, Long> body) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> assignerMentor(HttpServletRequest request, @PathVariable Long id, @RequestBody Map<String, Long> body) {
+        authorizationService.requireAdmin(request);
 
         Long mentorId = body.get("mentorId");
 
@@ -350,9 +326,8 @@ public class UtilisateurAuthController {
     // ===================== PARENT (lien jeune <-> parent) =====================
     // PUT /api/utilisateurs/{id}/parent -> associe un parent à un jeune (admin uniquement)
     @PutMapping("/{id}/parent")
-    public ResponseEntity<?> assignerParent(@RequestHeader("Authorization") String authHeader, @PathVariable Long id, @RequestBody Map<String, Long> body) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> assignerParent(HttpServletRequest request, @PathVariable Long id, @RequestBody Map<String, Long> body) {
+        authorizationService.requireAdmin(request);
         Long parentId = body.get("parentId");
         Utilisateur jeune = utilisateurRepository.findById(id).orElse(null);
         if (jeune == null) {
@@ -374,24 +349,18 @@ public class UtilisateurAuthController {
 
     // GET /api/utilisateurs/mon-enfant -> le parent connecté récupère les infos de son/ses jeune(s)
     @GetMapping("/mon-enfant")
-    public ResponseEntity<?> monEnfant(@RequestHeader("Authorization") String authHeader) {
-        Utilisateur parent = getUtilisateurConnecte(authHeader);
-        if (parent == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
-        List<Map<String, Object>> enfants = utilisateurRepository.findAll().stream()
-                .filter(u -> parent.getId().equals(u.getParentId()))
+    public ResponseEntity<?> monEnfant(HttpServletRequest request) {
+        Utilisateur parent = authorizationService.requireUtilisateur(request);
+        List<Map<String, Object>> enfants = utilisateurRepository.findByParentId(parent.getId()).stream()
                 .map(u -> versReponse(u, null))
                 .collect(Collectors.toList());
         return ResponseEntity.ok(enfants);
     }
+
     // GET /api/utilisateurs/mon-mentor -> le jeune connecté récupère les infos de son mentor
     @GetMapping("/mon-mentor")
-    public ResponseEntity<?> monMentor(@RequestHeader("Authorization") String authHeader) {
-        Utilisateur jeune = getUtilisateurConnecte(authHeader);
-        if (jeune == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> monMentor(HttpServletRequest request) {
+        Utilisateur jeune = authorizationService.requireUtilisateur(request);
 
         if (jeune.getMentorId() == null) {
             return ResponseEntity.ok(Map.of("assigne", false));
@@ -416,17 +385,13 @@ public class UtilisateurAuthController {
 
     // GET /api/utilisateurs/mes-jeunes -> le mentor connecté récupère la liste de ses jeunes assignés
     @GetMapping("/mes-jeunes")
-    public ResponseEntity<?> mesJeunes(@RequestHeader("Authorization") String authHeader) {
-        Utilisateur mentor = getUtilisateurConnecte(authHeader);
-        if (mentor == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> mesJeunes(HttpServletRequest request) {
+        Utilisateur mentor = authorizationService.requireUtilisateur(request);
         if (!"mentor".equals(mentor.getRole()) && !"admin".equals(mentor.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux mentors");
+            throw new ForbiddenException("Accès réservé aux mentors");
         }
 
-        List<Map<String, Object>> jeunes = utilisateurRepository.findAll().stream()
-                .filter(u -> mentor.getId().equals(u.getMentorId()))
+        List<Map<String, Object>> jeunes = utilisateurRepository.findByMentorId(mentor.getId()).stream()
                 .map(u -> versReponse(u, null))
                 .collect(Collectors.toList());
 

@@ -1,13 +1,12 @@
 package com.goungue.backend.controller;
 
-import com.goungue.backend.config.JwtService;
-import com.goungue.backend.model.Admin;
+import jakarta.servlet.http.HttpServletRequest;
 import com.goungue.backend.model.ImageSite;
-import com.goungue.backend.model.Utilisateur;
-import com.goungue.backend.repository.AdminRepository;
 import com.goungue.backend.repository.ImageSiteRepository;
-import com.goungue.backend.repository.UtilisateurRepository;
+import com.goungue.backend.service.AuthorizationService;
+import com.goungue.backend.service.FileSignatureValidator;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -28,46 +27,23 @@ import java.util.regex.Pattern;
 public class ImageSiteController {
 
     private final ImageSiteRepository imageSiteRepository;
-    private final UtilisateurRepository utilisateurRepository;
-    private final AdminRepository adminRepository;
-    private final JwtService jwtService;
+    private final AuthorizationService authorizationService;
+    private final FileSignatureValidator fileSignatureValidator;
 
     private static final String UPLOAD_DIR = "uploads";
-    private static final Set<String> EXTENSIONS_AUTORISEES = Set.of(".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg");
+    // .svg volontairement exclu : un SVG peut embarquer du JavaScript et est servi tel
+    // quel depuis /uploads/**, ce qui en fait un vecteur de XSS stocké.
+    private static final Set<String> EXTENSIONS_AUTORISEES = Set.of(".jpg", ".jpeg", ".png", ".webp", ".gif");
     private static final Pattern CLE_VALIDE = Pattern.compile("^[a-zA-Z0-9_-]+$");
-
-    // Accepte un token venant SOIT de la table Admin, SOIT d'un Utilisateur avec role = admin
-    private ResponseEntity<?> verifierEstAdmin(String authHeader) {
-        if (authHeader == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
-        String token = authHeader.replace("Bearer ", "");
-        String email = jwtService.extraireEmail(token);
-
-        Admin admin = adminRepository.findByEmail(email).orElse(null);
-        if (admin != null) {
-            return null;
-        }
-
-        Utilisateur appelant = utilisateurRepository.findByEmail(email).orElse(null);
-        if (appelant == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
-        if (!"admin".equals(appelant.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux administrateurs");
-        }
-        return null;
-    }
 
     // POST /api/images -> upload ou remplace une image pour une clé donnée (admin uniquement)
     @PostMapping
     public ResponseEntity<?> uploadImage(
-            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            HttpServletRequest request,
             @RequestParam("cle") String cle,
             @RequestParam("fichier") MultipartFile fichier
     ) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+        authorizationService.requireAdmin(request);
 
         if (cle == null || !CLE_VALIDE.matcher(cle).matches()) {
             return ResponseEntity.badRequest().body("Clé invalide (lettres, chiffres, - et _ uniquement)");
@@ -78,10 +54,15 @@ public class ImageSiteController {
                 ? nomOriginal.substring(nomOriginal.lastIndexOf(".")).toLowerCase()
                 : "";
         if (!EXTENSIONS_AUTORISEES.contains(extension)) {
-            return ResponseEntity.badRequest().body("Format d'image non autorisé (jpg, jpeg, png, webp, gif, svg uniquement)");
+            return ResponseEntity.badRequest().body("Format d'image non autorisé (jpg, jpeg, png, webp, gif uniquement)");
         }
 
         try {
+            byte[] contenu = fichier.getBytes();
+            if (!fileSignatureValidator.estValide(extension, contenu)) {
+                return ResponseEntity.badRequest().body("Le contenu du fichier ne correspond pas à son extension");
+            }
+
             // Crée le dossier uploads s'il n'existe pas
             Path dossier = Paths.get(UPLOAD_DIR);
             if (!Files.exists(dossier)) {
@@ -92,7 +73,7 @@ public class ImageSiteController {
 
             // Sauvegarde le fichier sur le disque
             Path chemin = dossier.resolve(nomFichier);
-            Files.copy(fichier.getInputStream(), chemin);
+            Files.write(chemin, contenu);
 
             String url = "/uploads/" + nomFichier;
 
@@ -115,7 +96,7 @@ public class ImageSiteController {
     // GET /api/images -> liste toutes les images
     @GetMapping
     public List<ImageSite> liste() {
-        return imageSiteRepository.findAll();
+        return imageSiteRepository.findAll(PageRequest.of(0, 500)).getContent();
     }
 
     // GET /api/images/{cle} -> récupère l'image par sa clé

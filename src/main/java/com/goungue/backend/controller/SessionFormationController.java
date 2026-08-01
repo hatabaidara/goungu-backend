@@ -1,10 +1,11 @@
 package com.goungue.backend.controller;
 
-import com.goungue.backend.config.JwtService;
+import jakarta.servlet.http.HttpServletRequest;
+import com.goungue.backend.exception.ForbiddenException;
 import com.goungue.backend.model.SessionFormation;
 import com.goungue.backend.model.Utilisateur;
 import com.goungue.backend.repository.SessionFormationRepository;
-import com.goungue.backend.repository.UtilisateurRepository;
+import com.goungue.backend.service.AuthorizationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -22,14 +23,7 @@ import java.util.stream.Collectors;
 public class SessionFormationController {
 
     private final SessionFormationRepository sessionFormationRepository;
-    private final UtilisateurRepository utilisateurRepository;
-    private final JwtService jwtService;
-
-    private Utilisateur getUtilisateurConnecte(String authHeader) {
-        String token = authHeader.replace("Bearer ", "");
-        String email = jwtService.extraireEmail(token);
-        return utilisateurRepository.findByEmail(email).orElse(null);
-    }
+    private final AuthorizationService authorizationService;
 
     private Map<String, Object> versReponse(SessionFormation s) {
         Map<String, Object> map = new HashMap<>();
@@ -44,13 +38,10 @@ public class SessionFormationController {
 
     // GET /api/sessions-formation/mes-sessions -> le formateur connecté voit ses sessions
     @GetMapping("/mes-sessions")
-    public ResponseEntity<?> mesSessions(@RequestHeader("Authorization") String authHeader) {
-        Utilisateur formateur = getUtilisateurConnecte(authHeader);
-        if (formateur == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> mesSessions(HttpServletRequest request) {
+        Utilisateur formateur = authorizationService.requireUtilisateur(request);
         if (!"formateur".equals(formateur.getRole()) && !"admin".equals(formateur.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux formateurs");
+            throw new ForbiddenException("Accès réservé aux formateurs");
         }
         List<Map<String, Object>> liste = sessionFormationRepository.findByFormateurId(formateur.getId()).stream()
                 .sorted((a, b) -> a.getDateHeure().compareTo(b.getDateHeure()))
@@ -60,13 +51,10 @@ public class SessionFormationController {
     }
 
     @PostMapping
-    public ResponseEntity<?> creer(@RequestHeader("Authorization") String authHeader, @RequestBody Map<String, String> body) {
-        Utilisateur formateur = getUtilisateurConnecte(authHeader);
-        if (formateur == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> creer(HttpServletRequest request, @RequestBody Map<String, String> body) {
+        Utilisateur formateur = authorizationService.requireUtilisateur(request);
         if (!"formateur".equals(formateur.getRole()) && !"admin".equals(formateur.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux formateurs");
+            throw new ForbiddenException("Accès réservé aux formateurs");
         }
 
         String titre = body.get("titre");
@@ -94,11 +82,8 @@ public class SessionFormationController {
     }
 
     @PutMapping("/{id}/statut")
-    public ResponseEntity<?> changerStatut(@RequestHeader("Authorization") String authHeader, @PathVariable Long id, @RequestBody Map<String, String> body) {
-        Utilisateur formateur = getUtilisateurConnecte(authHeader);
-        if (formateur == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> changerStatut(HttpServletRequest request, @PathVariable Long id, @RequestBody Map<String, String> body) {
+        Utilisateur formateur = authorizationService.requireUtilisateur(request);
         SessionFormation session = sessionFormationRepository.findById(id).orElse(null);
         if (session == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body("Session non trouvée");
@@ -117,11 +102,8 @@ public class SessionFormationController {
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<?> supprimer(@RequestHeader("Authorization") String authHeader, @PathVariable Long id) {
-        Utilisateur formateur = getUtilisateurConnecte(authHeader);
-        if (formateur == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
+    public ResponseEntity<?> supprimer(HttpServletRequest request, @PathVariable Long id) {
+        Utilisateur formateur = authorizationService.requireUtilisateur(request);
         SessionFormation session = sessionFormationRepository.findById(id).orElse(null);
         if (session == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body("Session non trouvée");

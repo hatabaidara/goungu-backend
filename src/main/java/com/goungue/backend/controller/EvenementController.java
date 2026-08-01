@@ -1,13 +1,11 @@
 package com.goungue.backend.controller;
 
-import com.goungue.backend.config.JwtService;
+import org.springframework.data.domain.PageRequest;
+import jakarta.servlet.http.HttpServletRequest;
 import com.goungue.backend.dto.EvenementRequestDTO;
 import com.goungue.backend.model.Evenement;
-import com.goungue.backend.model.Utilisateur;
-import com.goungue.backend.model.Admin;
-import com.goungue.backend.repository.AdminRepository;
 import com.goungue.backend.repository.EvenementRepository;
-import com.goungue.backend.repository.UtilisateurRepository;
+import com.goungue.backend.service.AuthorizationService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -22,31 +20,7 @@ import java.util.List;
 public class EvenementController {
 
     private final EvenementRepository evenementRepository;
-    private final UtilisateurRepository utilisateurRepository;
-    private final AdminRepository adminRepository;
-    private final JwtService jwtService;
-
-    private ResponseEntity<?> verifierEstAdmin(String authHeader) {
-        if (authHeader == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
-        String token = authHeader.replace("Bearer ", "");
-        String email = jwtService.extraireEmail(token);
-
-        Admin admin = adminRepository.findByEmail(email).orElse(null);
-        if (admin != null) {
-            return null;
-        }
-
-        Utilisateur appelant = utilisateurRepository.findByEmail(email).orElse(null);
-        if (appelant == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Non authentifié");
-        }
-        if (!"admin".equals(appelant.getRole())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Accès réservé aux administrateurs");
-        }
-        return null;
-    }
+    private final AuthorizationService authorizationService;
 
     // GET /api/evenements -> liste publique (actifs uniquement, triés par date)
     @GetMapping
@@ -56,17 +30,15 @@ public class EvenementController {
 
     // GET /api/evenements/admin -> liste complète (admin uniquement)
     @GetMapping("/admin")
-    public ResponseEntity<?> listeComplete(@RequestHeader(value = "Authorization", required = false) String authHeader) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
-        return ResponseEntity.ok(evenementRepository.findAll());
+    public ResponseEntity<?> listeComplete(HttpServletRequest request) {
+        authorizationService.requireAdmin(request);
+        return ResponseEntity.ok(evenementRepository.findAll(PageRequest.of(0, 500)).getContent());
     }
 
     // POST /api/evenements -> créer (admin uniquement)
     @PostMapping
-    public ResponseEntity<?> creer(@RequestHeader(value = "Authorization", required = false) String authHeader, @Valid @RequestBody EvenementRequestDTO dto) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> creer(HttpServletRequest request, @Valid @RequestBody EvenementRequestDTO dto) {
+        authorizationService.requireAdmin(request);
 
         Evenement evenement = new Evenement();
         evenement.setTitre(dto.getTitre());
@@ -81,9 +53,8 @@ public class EvenementController {
 
     // PUT /api/evenements/{id} -> modifier (admin uniquement)
     @PutMapping("/{id}")
-    public ResponseEntity<?> modifier(@RequestHeader(value = "Authorization", required = false) String authHeader, @PathVariable Long id, @Valid @RequestBody EvenementRequestDTO dto) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> modifier(HttpServletRequest request, @PathVariable Long id, @Valid @RequestBody EvenementRequestDTO dto) {
+        authorizationService.requireAdmin(request);
 
         return evenementRepository.findById(id)
                 .map(e -> {
@@ -99,9 +70,8 @@ public class EvenementController {
 
     // DELETE /api/evenements/{id} -> supprimer (admin uniquement)
     @DeleteMapping("/{id}")
-    public ResponseEntity<?> supprimer(@RequestHeader(value = "Authorization", required = false) String authHeader, @PathVariable Long id) {
-        ResponseEntity<?> erreur = verifierEstAdmin(authHeader);
-        if (erreur != null) return erreur;
+    public ResponseEntity<?> supprimer(HttpServletRequest request, @PathVariable Long id) {
+        authorizationService.requireAdmin(request);
 
         if (!evenementRepository.existsById(id)) {
             return ResponseEntity.notFound().build();
