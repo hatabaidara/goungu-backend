@@ -34,6 +34,7 @@ services:
       SETUP_SECRET_KEY: ${SETUP_SECRET_KEY}
       SETUP_ENABLED: ${SETUP_ENABLED:-true}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:8080,http://localhost:5173}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
     volumes:
       - uploads_data:/app/uploads
 

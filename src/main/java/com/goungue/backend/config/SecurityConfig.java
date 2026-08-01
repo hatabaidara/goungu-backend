@@ -23,6 +23,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class SecurityConfig {
     private final JwtAuthFilter jwtAuthFilter;
+    private final RateLimitFilter rateLimitFilter;
 
     // Liste d'origines autorisées, séparées par des virgules (variable d'environnement CORS_ALLOWED_ORIGINS
     // en production). Seul et unique endroit à modifier pour ajouter le domaine du VPS.
@@ -60,6 +61,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/utilisateurs/mot-de-passe-oublie").permitAll()
                 .requestMatchers("/api/utilisateurs/reinitialiser-mot-de-passe").permitAll()
                 .requestMatchers("/api/setup/**").permitAll()
+                .requestMatchers("/api/session/logout").permitAll()
                 .requestMatchers("/uploads/**").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/candidatures").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/contact").permitAll()
@@ -75,6 +77,7 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/api/evenements").permitAll()
                 .anyRequest().authenticated()
             )
+            .addFilterBefore(rateLimitFilter, UsernamePasswordAuthenticationFilter.class)
             .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
